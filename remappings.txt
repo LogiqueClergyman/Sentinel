@@ -12,3 +12,5 @@ openzeppelin-contracts/=lib/openzeppelin-contracts/
 hookmate/=lib/hookmate/src/
 permit2/=lib/uniswap-hooks/lib/v4-periphery/lib/permit2/
 solmate/=lib/uniswap-hooks/lib/v4-core/lib/solmate/
+fhenix-contracts/=lib/fhenix-contracts/
+reactive-lib/=lib/reactive-lib/src/

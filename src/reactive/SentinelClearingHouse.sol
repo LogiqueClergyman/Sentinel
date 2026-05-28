@@ -4,124 +4,129 @@ pragma solidity ^0.8.26;
 // ─────────────────────────────────────────────────────────────────────────────
 // SentinelClearingHouse.sol
 //
-// Reactive Smart Contract (RSC) — deployed on Reactive Network's ReactVM.
+// Reactive Smart Contract (RSC) — deployed on the Reactive Network's ReactVM.
 // NOT deployed on the origin chain (Base/Arbitrum).
 //
-// Subscribes to RetailImbalanceLogged events emitted by InstitutionalSentinelHook
-// on the origin chain. When cumulative retail swap count exceeds a threshold,
-// emits a callback instructing the whitelisted Market Maker to execute a
-// Path C clearing swap.
-//
-// Note: The encrypted retailDebtLedger values are not directly readable by this
-// contract (CoFHE types are opaque to standard EVM). The trigger is based on a
-// plaintext swap count from the event, not the encrypted debt amount.
+// Subscribes to RetailImbalanceLogged events emitted by InstitutionalSentinelHook.
+// When the per-token retail swap count exceeds RETAIL_SWAP_THRESHOLD and the
+// minimum block interval has elapsed, emits a Callback event that the Reactive
+// runtime routes cross-chain to trigger the whitelisted MM's executeClearance().
 // ─────────────────────────────────────────────────────────────────────────────
 
-// Reactive Network interfaces — replace with actual imports from reactive-lib
-// once the dependency is added via: forge install Reactive-Network/reactive-lib
-interface IReactive {
-    function react(uint256 chainId, address _contract, uint256 topic0, uint256 topic1, uint256 topic2, uint256 topic3, bytes calldata data, uint64 blockNumber, uint64 opCode) external;
-}
+import {AbstractReactive} from "reactive-lib/abstract-base/AbstractReactive.sol";
+import {IReactive} from "reactive-lib/interfaces/IReactive.sol";
+import {ISubscriptionService} from "reactive-lib/interfaces/ISubscriptionService.sol";
 
-interface ISubscriptionService {
-    function subscribe(uint256 chainId, address _contract, uint256 topic0, uint256 topic1, uint256 topic2, uint256 topic3) external;
-}
-
-abstract contract AbstractReactive is IReactive {
-    address internal constant SUBSCRIPTION_SERVICE = address(0); // set on Reactive Network deploy
-}
-
-/// @title SentinelClearingHouse
-/// @notice Reactive Smart Contract that automates the debt clearing trigger.
 contract SentinelClearingHouse is AbstractReactive {
+
     // ── Configuration ─────────────────────────────────────────────────────────
 
-    /// @notice Origin chain ID (e.g. 8453 for Base).
-    uint256 public immutable originChainId;
+    /// @notice Origin chain ID (84532 = Base Sepolia).
+    uint256 public immutable ORIGIN_CHAIN_ID;
 
-    /// @notice Address of InstitutionalSentinelHook on the origin chain.
-    address public immutable hookAddress;
+    /// @notice InstitutionalSentinelHook address on the origin chain.
+    address public immutable HOOK_ADDRESS;
 
-    /// @notice Whitelisted Market Maker to be called for clearing.
-    address public immutable whitelistedMM;
+    /// @notice Whitelisted Market Maker whose executeClearance() is called cross-chain.
+    address public immutable WHITELISTED_MM;
 
     /// @notice Number of retail swaps to accumulate before triggering clearance.
     uint256 public constant RETAIL_SWAP_THRESHOLD = 10;
 
+    /// @notice Minimum blocks between successive clearance triggers per token.
+    uint256 public constant MIN_BLOCK_INTERVAL = 10;
+
+    /// @notice Gas limit forwarded with the cross-chain callback.
+    uint64 public constant GAS_LIMIT = 500_000;
+
+    // ── Topic hash ────────────────────────────────────────────────────────────
+    // cast keccak "RetailImbalanceLogged(address,address,int256,int256)"
+    uint256 private constant RETAIL_IMBALANCE_TOPIC =
+        0x572686f49da32d417773b322ca10ad829d1a241a0cba7e9e86742193bdf700c9;
+
     // ── State ─────────────────────────────────────────────────────────────────
 
-    /// @notice Running count of retail swaps since last clearance, per tokenIn.
+    /// @notice Running retail swap count since last clearance, per tokenIn address.
     mapping(address => uint256) public retailSwapCount;
 
-    // ── Topic0 for RetailImbalanceLogged event ────────────────────────────────
-    // keccak256("RetailImbalanceLogged(address,address,int256,int256)")
-    uint256 constant RETAIL_IMBALANCE_TOPIC = 0x0; // TODO: replace with actual topic hash
+    /// @notice Block number of the last clearance trigger, per tokenIn address.
+    mapping(address => uint256) public lastClearBlock;
+
+    /// @notice Owner — only address permitted to call manualTrigger().
+    address public owner;
+
+    modifier onlyOwner() {
+        require(msg.sender == owner, "Only owner");
+        _;
+    }
 
     // ── Constructor ───────────────────────────────────────────────────────────
 
-    constructor(uint256 _originChainId, address _hookAddress, address _whitelistedMM) {
-        originChainId = _originChainId;
-        hookAddress = _hookAddress;
-        whitelistedMM = _whitelistedMM;
+    constructor(uint256 originChainId, address hookAddress, address whitelistedMM) {
+        ORIGIN_CHAIN_ID = originChainId;
+        HOOK_ADDRESS    = hookAddress;
+        WHITELISTED_MM  = whitelistedMM;
+        owner           = msg.sender;
 
-        // Subscribe to RetailImbalanceLogged events from the hook on origin chain
-        // ISubscriptionService(SUBSCRIPTION_SERVICE).subscribe(
-        //     _originChainId,
-        //     _hookAddress,
-        //     RETAIL_IMBALANCE_TOPIC,
-        //     type(uint256).max, // any topic1
-        //     type(uint256).max, // any topic2
-        //     type(uint256).max  // any topic3
-        // );
+        // On Reactive Network deployment (vm == false), subscribe to events.
+        // On origin-chain deployment / tests (vm == true), skip the subscription call.
+        if (!vm) {
+            ISubscriptionService(payable(address(service))).subscribe(
+                originChainId,
+                hookAddress,
+                RETAIL_IMBALANCE_TOPIC,
+                REACTIVE_IGNORE, // topic1 — any tokenIn
+                REACTIVE_IGNORE, // topic2 — any tokenOut
+                REACTIVE_IGNORE  // topic3
+            );
+        }
     }
 
     // ── IReactive ─────────────────────────────────────────────────────────────
 
-    /// @notice Called by the Reactive Network runtime when a subscribed event fires.
-    function react(
-        uint256 chainId,
-        address _contract,
-        uint256, /*topic0*/
-        uint256, /*topic1*/
-        uint256, /*topic2*/
-        uint256, /*topic3*/
-        bytes calldata data,
-        uint64, /*blockNumber*/
-        uint64 /*opCode*/
-    ) external override {
-        require(chainId == originChainId, "Wrong chain");
-        require(_contract == hookAddress, "Wrong contract");
+    /// @notice Entry point called by the Reactive Network ReactVM when a subscribed
+    ///         event fires on the origin chain. Uses the LogRecord struct from
+    ///         reactive-lib v0.2.0.
+    function react(LogRecord calldata log) external vmOnly override {
+        require(log.chain_id == ORIGIN_CHAIN_ID,      "Wrong chain");
+        require(log._contract == HOOK_ADDRESS,         "Wrong contract");
+        require(log.topic_0  == RETAIL_IMBALANCE_TOPIC, "Wrong topic");
 
-        // Decode RetailImbalanceLogged(tokenIn, tokenOut, delta, cumulativeDebt)
-        (address tokenIn,,,) = abi.decode(data, (address, address, int256, int256));
+        // topic_1 carries tokenIn (indexed address, zero-padded to uint256)
+        address tokenIn = address(uint160(log.topic_1));
+
+        // Decode non-indexed fields: (int256 delta, int256 cumulativeDebt)
+        (, int256 cumulativeDebt) = abi.decode(log.data, (int256, int256));
 
         retailSwapCount[tokenIn]++;
 
-        if (retailSwapCount[tokenIn] >= RETAIL_SWAP_THRESHOLD) {
-            retailSwapCount[tokenIn] = 0;
-            _triggerClearance(tokenIn);
+        bool thresholdHit = retailSwapCount[tokenIn] >= RETAIL_SWAP_THRESHOLD;
+        bool intervalOk   = log.block_number > lastClearBlock[tokenIn] + MIN_BLOCK_INTERVAL;
+
+        if (thresholdHit && intervalOk) {
+            retailSwapCount[tokenIn]   = 0;
+            lastClearBlock[tokenIn]    = log.block_number;
+            _emitClearanceTrigger(tokenIn, cumulativeDebt);
         }
     }
 
     // ── Internal ──────────────────────────────────────────────────────────────
 
-    function _triggerClearance(address tokenIn) internal {
-        // In production: emit a cross-chain callback to the MM's execution endpoint.
-        // The MM then calls swap() with hookData = abi.encode(CLEARANCE_FLAG, mmAddress).
-        // For now this is a placeholder — the actual Reactive callback mechanism
-        // uses emitting a specific event that the Reactive runtime routes cross-chain.
-        emit ClearanceTrigger(tokenIn, whitelistedMM);
+    function _emitClearanceTrigger(address tokenIn, int256 cumulativeDebt) internal {
+        bytes memory payload = abi.encodeWithSignature(
+            "executeClearance(address,int256)",
+            tokenIn,
+            cumulativeDebt
+        );
+        // Reactive Network routes this Callback event cross-chain to WHITELISTED_MM
+        emit Callback(ORIGIN_CHAIN_ID, WHITELISTED_MM, GAS_LIMIT, payload);
     }
 
     // ── Developer sandbox override ────────────────────────────────────────────
 
-    /// @notice Allows a dev wallet to manually trigger clearance during testing.
-    /// Per PRD Section 7 sandbox spec.
-    function manualTrigger(address tokenIn) external {
-        _triggerClearance(tokenIn);
+    /// @notice Allows the owner to manually fire a clearance trigger for local
+    ///         testing (PRD §7 sandbox spec). Bypasses the event subscription.
+    function manualTrigger(address tokenIn, int256 cumulativeDebt) external onlyOwner {
+        _emitClearanceTrigger(tokenIn, cumulativeDebt);
     }
-
-    // ── Events ────────────────────────────────────────────────────────────────
-
-    event ClearanceTrigger(address indexed tokenIn, address indexed marketMaker);
 }
