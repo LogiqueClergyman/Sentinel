@@ -26,15 +26,13 @@ contract Deploy is Script {
 
     // ── Base Sepolia canonical addresses ──────────────────────────────────────
     // Update these from https://docs.uniswap.org/contracts/v4/deployments before running
-    address constant POOL_MANAGER = 0x489b37C02c67E7F4803eE7DFf7f49511674F6449;
+    address constant POOL_MANAGER = 0x05E73354cFDd6745C338b50BcFDfA3Aa6fA03408;
 
-    // Token pair for the sentinel pool — replace with real addresses
-    address constant TOKEN_A = 0x036CbD53842c5426634e7929541eC2318f3dCF7e; // USDC on Base Sepolia
-    address constant TOKEN_B = 0x4200000000000000000000000000000000000006; // WETH on Base Sepolia
-
-    uint160 constant SQRT_PRICE_1_1 = 79228162514264337593543950336;
+    uint160 constant SQRT_PRICE_1_1 = 1446501726624926402955187851362304;
 
     function run() external {
+        address tokenA = vm.envOr("MOCK_USDC_ADDRESS", address(0x036CbD53842c5426634e7929541eC2318f3dCF7e));
+        address tokenB = vm.envOr("MOCK_WETH_ADDRESS", address(0x4200000000000000000000000000000000000006));
         uint256 deployerKey = vm.envUint("PRIVATE_KEY");
         address deployer    = vm.addr(deployerKey);
         address coprocessor = vm.envAddress("COFHE_CALLBACK_ADDRESS");
@@ -45,7 +43,13 @@ contract Deploy is Script {
 
         // 1. Deploy ConfidentialIdentityRegistry
         ConfidentialIdentityRegistry registry = new ConfidentialIdentityRegistry(coprocessor, officer);
-        console2.log("ConfidentialIdentityRegistry:", address(registry));
+        console2.log("ConfidentialIdentityRegistry deployed at:", address(registry));
+
+        // Pre-attest deployer (tx.origin for adding liquidity) and the user EOA (for swapping)
+        registry.fulfillAttestation(deployer, true);
+        address userAddress = 0x6491456edD91848c832f2bB878dB6F252D481A4e;
+        registry.fulfillAttestation(userAddress, true);
+        console2.log("Pre-attested deployer and user address in registry");
 
         // 2. Mine a valid hook address using HookMiner
         uint160 flags = uint160(
@@ -55,7 +59,7 @@ contract Deploy is Script {
         );
         bytes memory hookConstructorArgs = abi.encode(POOL_MANAGER, address(registry), deployer);
         (address hookAddr, bytes32 salt) = HookMiner.find(
-            deployer,
+            0x4e59b44847b379578588920cA78FbF26c0B4956C,
             flags,
             type(InstitutionalSentinelHook).creationCode,
             hookConstructorArgs
@@ -77,9 +81,9 @@ contract Deploy is Script {
         console2.log("Hook configured. MM whitelisted:", mm);
 
         // 5. Sort tokens and initialise pool
-        (Currency currency0, Currency currency1) = TOKEN_A < TOKEN_B
-            ? (Currency.wrap(TOKEN_A), Currency.wrap(TOKEN_B))
-            : (Currency.wrap(TOKEN_B), Currency.wrap(TOKEN_A));
+        (Currency currency0, Currency currency1) = tokenA < tokenB
+            ? (Currency.wrap(tokenA), Currency.wrap(tokenB))
+            : (Currency.wrap(tokenB), Currency.wrap(tokenA));
 
         PoolKey memory key = PoolKey({
             currency0:   currency0,

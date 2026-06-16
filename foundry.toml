@@ -7,7 +7,10 @@ libs = ["lib"]
 out = "out"
 solc_version = "0.8.26"
 src = "src"
-via_ir = false
+via_ir = true
+# Override any evm_version set by library foundry.toml files (e.g. OZ uses 'osaka')
+# Foundry 0.3.x does not recognise 'osaka'; root profile takes precedence.
+
 
 [profile.lint]
 exclude_lints = ["screaming-snake-case-immutable", "screaming-snake-case-const"]

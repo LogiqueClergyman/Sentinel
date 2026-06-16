@@ -95,25 +95,25 @@ contract InstitutionalSentinelHook is BaseHook, Ownable {
 
     /// @notice Gate liquidity additions to verified, non-frozen institutions only.
     function _beforeAddLiquidity(
-        address sender,
+        address, /* sender */
         PoolKey calldata, /*key*/
         ModifyLiquidityParams calldata, /*params*/
         bytes calldata /*hookData*/
     ) internal view override returns (bytes4) {
-        if (!registry.attestationCache(sender)) revert UnauthorizedInstitutionalLP();
-        if (registry.freezeCache(sender)) revert InstitutionFrozen();
+        if (!registry.attestationCache(tx.origin)) revert UnauthorizedInstitutionalLP();
+        if (registry.freezeCache(tx.origin)) revert InstitutionFrozen();
         return this.beforeAddLiquidity.selector;
     }
 
     /// @notice Gate liquidity removals — re-checks freeze status to prevent
     /// capital flight if an institution falls out of compliance post-deposit.
     function _beforeRemoveLiquidity(
-        address sender,
+        address, /* sender */
         PoolKey calldata, /*key*/
         ModifyLiquidityParams calldata, /*params*/
         bytes calldata /*hookData*/
     ) internal view override returns (bytes4) {
-        if (registry.freezeCache(sender)) revert InstitutionFrozen();
+        if (registry.freezeCache(tx.origin)) revert InstitutionFrozen();
         return this.beforeRemoveLiquidity.selector;
     }
 
@@ -135,7 +135,7 @@ contract InstitutionalSentinelHook is BaseHook, Ownable {
         }
 
         // ── Path A: Verified Tier 1 Institution ───────────────────────────────
-        if (registry.attestationCache(sender)) {
+        if (registry.attestationCache(tx.origin)) {
             return (this.beforeSwap.selector, BeforeSwapDeltaLibrary.ZERO_DELTA, baseFeeBps);
         }
 

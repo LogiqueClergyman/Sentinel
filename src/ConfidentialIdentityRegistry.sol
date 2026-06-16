@@ -87,6 +87,7 @@ contract ConfidentialIdentityRegistry is IConfidentialIdentityRegistry, Permissi
     ///         This is the ONLY function that may write to attestationCache.
     function fulfillAttestation(address institution, bool verified) external override {
         require(msg.sender == coprocessorCallback, "Only coprocessor");
+        pendingAttestation[institution] = 0;
         attestationCache[institution] = verified;
         freezeCache[institution]      = false; // reset freeze on re-attestation
         emit AttestationFulfilled(institution, verified);

@@ -1,0 +1,16 @@
+{
+  "name": "sentinel-relayer",
+  "version": "1.0.0",
+  "description": "CoFHE relayer for Sentinel Institutional Hook — listens for AttestationRequested on Base Sepolia and fulfills via @cofhe/sdk",
+  "main": "index.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node index.js",
+    "dev": "node --watch index.js"
+  },
+  "dependencies": {
+    "@cofhe/sdk": "latest",
+    "dotenv": "^16.4.5",
+    "ethers": "^6.13.1"
+  }
+}
