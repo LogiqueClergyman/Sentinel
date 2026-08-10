@@ -139,7 +139,12 @@ contract SentinelClearingHouse is AbstractReactive {
     // ── Internal ──────────────────────────────────────────────────────────────
 
     function _emitClearanceTrigger(address tokenIn, int256 cumulativeDebt) internal {
-        bytes memory payload = abi.encodeWithSignature("executeClearance(address,int256)", tokenIn, cumulativeDebt);
+        bytes memory payload = abi.encodeWithSignature(
+            "executeClearance(address,address,int256)",
+            address(0),
+            tokenIn,
+            cumulativeDebt
+        );
         // Reactive Network routes this Callback event cross-chain to WHITELISTED_MM
         emit Callback(ORIGIN_CHAIN_ID, WHITELISTED_MM, GAS_LIMIT, payload);
     }
